@@ -37,6 +37,9 @@ export function useVoiceRecorder(
   const rafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const startedAtRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+  const discardOnStopRef = useRef<boolean>(false);
+  const startingRef = useRef<boolean>(false);
 
   const supported =
     typeof navigator !== 'undefined' &&
@@ -71,7 +74,10 @@ export function useVoiceRecorder(
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      discardOnStopRef.current = true;
       stopRecording();
       cleanup();
     };
@@ -79,14 +85,21 @@ export function useVoiceRecorder(
 
   const startRecording = useCallback(
     async (maxDurationSec: number) => {
+      if (startingRef.current || isRecording) return;
       setError(null);
       if (!supported) {
         setError('Microphone recording is not supported in this browser.');
         return;
       }
 
+      startingRef.current = true;
+      discardOnStopRef.current = false;
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (!mountedRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         streamRef.current = stream;
         chunksRef.current = [];
 
@@ -130,13 +143,17 @@ export function useVoiceRecorder(
         };
 
         recorder.onstop = () => {
+          const shouldDiscard = discardOnStopRef.current || !mountedRef.current;
+          cleanup();
+          if (shouldDiscard) {
+            return;
+          }
           const duration = Math.max(0.3, (Date.now() - startedAtRef.current) / 1000);
           const actualMime = recorder.mimeType || mimeType || 'audio/webm';
           const ext = actualMime.includes('mp4') ? 'm4a' : actualMime.includes('ogg') ? 'ogg' : 'webm';
           const blob = new Blob(chunksRef.current, { type: actualMime });
           const file = new File([blob], `voiceover.${ext}`, { type: actualMime });
           const url = URL.createObjectURL(blob);
-          cleanup();
           setIsRecording(false);
           onRecorded({
             file,
@@ -161,16 +178,20 @@ export function useVoiceRecorder(
         }, 80);
       } catch (err) {
         cleanup();
-        setIsRecording(false);
-        const msg = err instanceof Error ? err.message : 'Microphone access denied.';
-        setError(
-          /denied|permission|NotAllowed/i.test(msg)
-            ? 'Microphone permission was denied. Allow mic access in your browser settings or upload an audio file instead.'
-            : msg
-        );
+        if (mountedRef.current) {
+          setIsRecording(false);
+          const msg = err instanceof Error ? err.message : 'Microphone access denied.';
+          setError(
+            /denied|permission|NotAllowed/i.test(msg)
+              ? 'Microphone permission was denied. Allow mic access in your browser settings or upload an audio file instead.'
+              : msg
+          );
+        }
+      } finally {
+        startingRef.current = false;
       }
     },
-    [cleanup, onRecorded, stopRecording, supported]
+    [cleanup, isRecording, onRecorded, stopRecording, supported]
   );
 
   return {

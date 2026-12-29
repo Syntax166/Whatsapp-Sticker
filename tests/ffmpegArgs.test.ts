@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   clampTrimRange,
   buildAtempoChain,
+  computeFillCropGeometry,
   buildVideoFrameFilter,
   buildAudioFilterGraph,
   buildMp4Command,
@@ -104,6 +105,14 @@ describe('buildVideoFrameFilter', () => {
     expect(filter).toContain('boxblur=');
     expect(filter).toContain('overlay=(W-w)/2:(H-h)/2');
   });
+
+  it('computes exact fill crop geometry that pans on zoomed 1:1 square videos', () => {
+    const geom = computeFillCropGeometry({ ...baseFrame, zoom: 2, offsetX: 1, offsetY: -1 }, 512, 512);
+    expect(geom.scaledW).toBe(1024);
+    expect(geom.scaledH).toBe(1024);
+    expect(geom.cropX).toBe(512);
+    expect(geom.cropY).toBe(0);
+  });
 });
 
 describe('buildAudioFilterGraph', () => {
@@ -137,6 +146,17 @@ describe('buildAudioFilterGraph', () => {
     expect(res.mapAudio).toBe('[aout]');
     expect(res.filterComplex).toContain('asetrate=');
     expect(res.filterComplex).toContain('atempo=');
+  });
+
+  it('skips loudnorm on very short clips (< 1.0s) to avoid EBU R128 gating starvation', () => {
+    const res = buildAudioFilterGraph(
+      { ...baseAudio, normalize: true, speed: 1 },
+      true,
+      false,
+      0.5
+    );
+    expect(res.mapAudio).toBe('[aout]');
+    expect(res.filterComplex).not.toContain('loudnorm=');
   });
 
   it('mixes original video audio with custom audio when mixWithOriginal is true', () => {
@@ -199,6 +219,40 @@ describe('buildMp4Command', () => {
     expect(args).toContain('1');
     expect(args).toContain('-t');
     expect(args).toContain('voice.webm');
+  });
+
+  it('resets STARTPTS in setpts when speed != 1 for both MP4 and WebP', () => {
+    const mp4Args = buildMp4Command({
+      mediaKind: 'video',
+      inputFile: 'input.mp4',
+      outputFile: 'out.mp4',
+      inputWidth: 720,
+      inputHeight: 720,
+      trim: { start: 1, end: 5, duration: 4 },
+      frame: baseFrame,
+      audio: { ...baseAudio, speed: 1.5 },
+      hasOriginalAudio: true,
+      customAudioFile: null,
+      matteFile: null,
+      captionFile: null,
+    });
+    expect(mp4Args[mp4Args.indexOf('-filter_complex') + 1]).toContain('setpts=(PTS-STARTPTS)/1.5');
+
+    const webpArgs = buildWebpCommand({
+      mediaKind: 'video',
+      inputFile: 'input.mp4',
+      outputFile: 'sticker.webp',
+      inputWidth: 720,
+      inputHeight: 720,
+      trim: { start: 1, end: 5, duration: 4 },
+      frame: baseFrame,
+      speed: 1.5,
+      maskFile: null,
+      captionFile: null,
+      fps: 12,
+      quality: 65,
+    });
+    expect(webpArgs[webpArgs.indexOf('-filter_complex') + 1]).toContain('setpts=(PTS-STARTPTS)/1.5');
   });
 });
 

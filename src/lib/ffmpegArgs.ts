@@ -73,6 +73,35 @@ export function buildAtempoChain(factor: number): string[] {
   return stages;
 }
 
+export interface FillCropGeometry {
+  scaledW: number;
+  scaledH: number;
+  cropX: number;
+  cropY: number;
+}
+
+export function computeFillCropGeometry(
+  frame: FrameConfig,
+  inputWidth: number,
+  inputHeight: number
+): FillCropGeometry {
+  const w = Math.max(1, inputWidth || STICKER_SIZE);
+  const h = Math.max(1, inputHeight || STICKER_SIZE);
+  const zoom = Math.max(1, Math.min(3, frame.zoom || 1));
+  const offsetX = Math.max(-1, Math.min(1, frame.offsetX || 0));
+  const offsetY = Math.max(-1, Math.min(1, frame.offsetY || 0));
+
+  const coverScale = Math.max(STICKER_SIZE / w, STICKER_SIZE / h) * zoom;
+  const scaledW = Math.max(STICKER_SIZE, Math.round((w * coverScale) / 2) * 2);
+  const scaledH = Math.max(STICKER_SIZE, Math.round((h * coverScale) / 2) * 2);
+  const maxShiftX = Math.max(0, scaledW - STICKER_SIZE);
+  const maxShiftY = Math.max(0, scaledH - STICKER_SIZE);
+  const cropX = Math.round((maxShiftX / 2) * (1 + offsetX));
+  const cropY = Math.round((maxShiftY / 2) * (1 + offsetY));
+
+  return { scaledW, scaledH, cropX, cropY };
+}
+
 export function buildVideoFrameFilter(
   frame: FrameConfig,
   inputWidth: number,
@@ -80,12 +109,6 @@ export function buildVideoFrameFilter(
   inputLabel: string = '0:v',
   outputLabel: string = 'vframed'
 ): string {
-  const w = Math.max(1, inputWidth || STICKER_SIZE);
-  const h = Math.max(1, inputHeight || STICKER_SIZE);
-  const zoom = Math.max(1, Math.min(3, frame.zoom || 1));
-  const offsetX = Math.max(-1, Math.min(1, frame.offsetX || 0));
-  const offsetY = Math.max(-1, Math.min(1, frame.offsetY || 0));
-
   if (frame.mode === 'fit-solid') {
     const color = hexToFfmpegColor(frame.bgColor);
     return `[${inputLabel}]scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=decrease,pad=${STICKER_SIZE}:${STICKER_SIZE}:(ow-iw)/2:(oh-ih)/2:color=${color},setsar=1[${outputLabel}]`;
@@ -100,15 +123,7 @@ export function buildVideoFrameFilter(
     ].join(';');
   }
 
-  // 'fill' cover crop with pan/zoom
-  const coverScale = Math.max(STICKER_SIZE / w, STICKER_SIZE / h) * zoom;
-  const scaledW = Math.max(STICKER_SIZE, Math.round((w * coverScale) / 2) * 2);
-  const scaledH = Math.max(STICKER_SIZE, Math.round((h * coverScale) / 2) * 2);
-  const maxShiftX = Math.max(0, scaledW - STICKER_SIZE);
-  const maxShiftY = Math.max(0, scaledH - STICKER_SIZE);
-  const cropX = Math.round((maxShiftX / 2) * (1 + offsetX));
-  const cropY = Math.round((maxShiftY / 2) * (1 + offsetY));
-
+  const { scaledW, scaledH, cropX, cropY } = computeFillCropGeometry(frame, inputWidth, inputHeight);
   return `[${inputLabel}]scale=${scaledW}:${scaledH},crop=${STICKER_SIZE}:${STICKER_SIZE}:${cropX}:${cropY},setsar=1[${outputLabel}]`;
 }
 
@@ -175,7 +190,8 @@ export function buildAudioFilterGraph(
     postFilters.push(`volume=${round3(vol)}`);
   }
 
-  if (audio.normalize) {
+  // Skip EBU R128 loudnorm on sub-second clips to prevent 400ms gating block starvation
+  if (audio.normalize && targetDuration >= 1.0) {
     postFilters.push('loudnorm=I=-16:TP=-1.5:LRA=11');
   }
 
@@ -252,7 +268,7 @@ export function buildMp4Command(opts: Mp4EncodeOptions): string[] {
 
   let currentVideo = 'vbase';
   if (opts.mediaKind === 'video' && Math.abs(speed - 1) > 0.001) {
-    filters.push(`[${currentVideo}]setpts=PTS/${round3(speed)}[vspd]`);
+    filters.push(`[${currentVideo}]setpts=(PTS-STARTPTS)/${round3(speed)}[vspd]`);
     currentVideo = 'vspd';
   }
 
@@ -358,7 +374,7 @@ export function buildWebpCommand(opts: WebpEncodeOptions): string[] {
 
   let currentVideo = 'vbase';
   if (opts.mediaKind === 'video') {
-    const timeFilter = Math.abs(speed - 1) > 0.001 ? `setpts=PTS/${round3(speed)},` : '';
+    const timeFilter = Math.abs(speed - 1) > 0.001 ? `setpts=(PTS-STARTPTS)/${round3(speed)},` : '';
     filters.push(`[${currentVideo}]${timeFilter}fps=${opts.fps},format=rgba[vtime]`);
     currentVideo = 'vtime';
   } else {

@@ -9,6 +9,7 @@ import type {
   MediaAsset,
   TrimConfig,
 } from '../types/sticker';
+import { computeFillCropGeometry, STICKER_SIZE } from '../lib/ffmpegArgs';
 
 interface WhatsAppPreviewProps {
   media: MediaAsset | null;
@@ -153,17 +154,26 @@ export function WhatsAppPreview({
     setSoundPlaying((prev) => !prev);
   };
 
-  // Compute CSS positioning for Fill / Fit preview
-  const objectPositionX = `${50 + frame.offsetX * 50}%`;
-  const objectPositionY = `${50 + frame.offsetY * 50}%`;
+  // Mirror FFmpeg's exact fill crop geometry (even on 1:1 square videos)
+  const fillGeom = media
+    ? computeFillCropGeometry(frame, media.width, media.height)
+    : { scaledW: STICKER_SIZE, scaledH: STICKER_SIZE, cropX: 0, cropY: 0 };
+
   const mediaStyle: React.CSSProperties =
     frame.mode === 'fill'
       ? {
-          objectFit: 'cover',
-          objectPosition: `${objectPositionX} ${objectPositionY}`,
-          transform: `scale(${frame.zoom})`,
+          position: 'absolute',
+          width: `${(fillGeom.scaledW / STICKER_SIZE) * 100}%`,
+          height: `${(fillGeom.scaledH / STICKER_SIZE) * 100}%`,
+          left: `${-(fillGeom.cropX / STICKER_SIZE) * 100}%`,
+          top: `${-(fillGeom.cropY / STICKER_SIZE) * 100}%`,
+          maxWidth: 'none',
+          objectFit: 'fill',
         }
       : {
+          position: 'relative',
+          width: '100%',
+          height: '100%',
           objectFit: 'contain',
         };
 
@@ -206,109 +216,114 @@ export function WhatsAppPreview({
           </div>
         ) : (
           <div className="flex flex-col items-end gap-1.5">
-            {/* Sticker tap button */}
+            {/* Sticker tap button — shape clip stays on inner media so captions match export */}
             <button
               type="button"
               onClick={toggleSound}
               aria-label={soundPlaying ? 'Mute sticker preview' : 'Play sticker sound preview'}
-              className={`group relative h-60 w-60 overflow-hidden bg-black/20 shadow-lg ring-1 ring-white/10 transition focus:outline-none focus:ring-2 focus:ring-[#25d366] sm:h-64 sm:w-64 ${
-                SHAPE_CLASSES[frame.shape]
-              }`}
-              style={{
-                backgroundColor: frame.mode === 'fit-solid' ? frame.bgColor : '#0b141a',
-              }}
+              className="group relative h-60 w-60 focus:outline-none sm:h-64 sm:w-64"
             >
-              {isPreviewingRendered && renderedMp4 ? (
-                <video
-                  ref={renderedVideoRef}
-                  src={renderedMp4.url}
-                  autoPlay
-                  loop
-                  playsInline
-                  muted={!soundPlaying}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <>
-                  {/* Blurred backdrop for Fit + Blur */}
-                  {frame.mode === 'fit-blur' &&
-                    (media.kind === 'video' ? (
+              <div
+                className={`relative h-full w-full overflow-hidden bg-black/20 shadow-lg ring-1 ring-white/10 transition group-focus:ring-2 group-focus:ring-[#25d366] ${
+                  SHAPE_CLASSES[frame.shape]
+                }`}
+                style={{
+                  backgroundColor: frame.mode === 'fit-solid' ? frame.bgColor : '#0b141a',
+                }}
+              >
+                {isPreviewingRendered && renderedMp4 ? (
+                  <video
+                    ref={(node) => {
+                      renderedVideoRef.current = node;
+                      mediaElementRef.current = node;
+                    }}
+                    src={renderedMp4.url}
+                    autoPlay
+                    loop
+                    playsInline
+                    muted={!soundPlaying}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <>
+                    {/* Blurred backdrop for Fit + Blur */}
+                    {frame.mode === 'fit-blur' &&
+                      (media.kind === 'video' ? (
+                        <video
+                          src={media.url}
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-80 blur-md"
+                        />
+                      ) : (
+                        <img
+                          src={media.url}
+                          alt=""
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-80 blur-md"
+                        />
+                      ))}
+
+                    {/* Main foreground media */}
+                    {media.kind === 'video' ? (
                       <video
+                        ref={(node) => {
+                          videoRef.current = node;
+                          mediaElementRef.current = node;
+                        }}
                         src={media.url}
                         autoPlay
                         loop
                         muted
                         playsInline
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-80 blur-md"
+                        style={mediaStyle}
                       />
                     ) : (
                       <img
+                        ref={(node) => {
+                          mediaElementRef.current = node;
+                        }}
                         src={media.url}
-                        alt=""
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-80 blur-md"
+                        alt="Sticker preview"
+                        style={mediaStyle}
                       />
-                    ))}
+                    )}
+                  </>
+                )}
+              </div>
 
-                  {/* Main foreground media */}
-                  {media.kind === 'video' ? (
-                    <video
-                      ref={(node) => {
-                        videoRef.current = node;
-                        mediaElementRef.current = node;
-                      }}
-                      src={media.url}
-                      autoPlay
-                      loop
-                      muted
-                      playsInline
-                      className="relative h-full w-full"
-                      style={mediaStyle}
-                    />
-                  ) : (
-                    <img
-                      ref={(node) => {
-                        mediaElementRef.current = node;
-                      }}
-                      src={media.url}
-                      alt="Sticker preview"
-                      className="relative h-full w-full"
-                      style={mediaStyle}
-                    />
-                  )}
+              {/* Live WYSIWYG captions sit outside the clipped shape to match MP4/WebP export */}
+              {!isPreviewingRendered && caption.topText.trim() && (
+                <div
+                  data-testid="preview-top-caption"
+                  className="pointer-events-none absolute inset-x-3 top-3 text-center font-black leading-tight break-words"
+                  style={{
+                    color: caption.textColor,
+                    fontSize: `${scaledCaptionFontPx}px`,
+                    fontFamily: 'Impact, "Arial Black", sans-serif',
+                    textShadow: textShadowStyle,
+                  }}
+                >
+                  {caption.topText}
+                </div>
+              )}
 
-                  {/* Live WYSIWYG captions */}
-                  {caption.topText.trim() && (
-                    <div
-                      data-testid="preview-top-caption"
-                      className="pointer-events-none absolute inset-x-3 top-3 text-center font-black leading-tight break-words"
-                      style={{
-                        color: caption.textColor,
-                        fontSize: `${scaledCaptionFontPx}px`,
-                        fontFamily: 'Impact, "Arial Black", sans-serif',
-                        textShadow: textShadowStyle,
-                      }}
-                    >
-                      {caption.topText}
-                    </div>
-                  )}
-
-                  {caption.bottomText.trim() && (
-                    <div
-                      data-testid="preview-bottom-caption"
-                      className="pointer-events-none absolute inset-x-3 bottom-3 text-center font-black leading-tight break-words"
-                      style={{
-                        color: caption.textColor,
-                        fontSize: `${scaledCaptionFontPx}px`,
-                        fontFamily: 'Impact, "Arial Black", sans-serif',
-                        textShadow: textShadowStyle,
-                      }}
-                    >
-                      {caption.bottomText}
-                    </div>
-                  )}
-                </>
+              {!isPreviewingRendered && caption.bottomText.trim() && (
+                <div
+                  data-testid="preview-bottom-caption"
+                  className="pointer-events-none absolute inset-x-3 bottom-3 text-center font-black leading-tight break-words"
+                  style={{
+                    color: caption.textColor,
+                    fontSize: `${scaledCaptionFontPx}px`,
+                    fontFamily: 'Impact, "Arial Black", sans-serif',
+                    textShadow: textShadowStyle,
+                  }}
+                >
+                  {caption.bottomText}
+                </div>
               )}
 
               {/* WhatsApp sound sticker speaker badge */}

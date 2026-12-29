@@ -63,6 +63,7 @@ export default function App() {
   const [zipArtifact, setZipArtifact] = useState<ExportArtifact | null>(null);
 
   const mediaElementRef = useRef<HTMLVideoElement | HTMLImageElement | null>(null);
+  const exportRunIdRef = useRef<number>(0);
   const mediaUrlRef = useRef<string | null>(null);
   const customAudioUrlRef = useRef<string | null>(null);
   const mp4UrlRef = useRef<string | null>(null);
@@ -195,6 +196,7 @@ export default function App() {
 
   const runExport = async (format: 'mp4' | 'zip') => {
     if (!media) return;
+    const runId = ++exportRunIdRef.current;
     setIsExporting(true);
     setProgress(5);
     setStage('Starting…');
@@ -204,13 +206,20 @@ export default function App() {
       const artifact =
         format === 'mp4'
           ? await ffmpegService.exportMp4(project, mediaElementRef.current, (pct, msg) => {
+              if (exportRunIdRef.current !== runId) return;
               setProgress(pct);
               setStage(msg);
             })
           : await ffmpegService.exportOfficialPackZip(project, mediaElementRef.current, (pct, msg) => {
+              if (exportRunIdRef.current !== runId) return;
               setProgress(pct);
               setStage(msg);
             });
+
+      if (exportRunIdRef.current !== runId) {
+        URL.revokeObjectURL(artifact.url);
+        return;
+      }
 
       if (format === 'mp4') {
         if (mp4UrlRef.current) URL.revokeObjectURL(mp4UrlRef.current);
@@ -222,13 +231,17 @@ export default function App() {
         setZipArtifact(artifact);
       }
     } catch (err) {
+      if (exportRunIdRef.current !== runId) return;
       setExportError(err instanceof Error ? err.message : 'Export failed. Please try again.');
     } finally {
-      setIsExporting(false);
+      if (exportRunIdRef.current === runId) {
+        setIsExporting(false);
+      }
     }
   };
 
   const handleCancelExport = () => {
+    exportRunIdRef.current += 1;
     ffmpegService.terminateAndReset();
     setIsExporting(false);
     setProgress(0);
